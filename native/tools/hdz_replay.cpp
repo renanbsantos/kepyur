@@ -8,6 +8,8 @@
 //       decode a 40 MS/s recording, read and pushed in chunks of PAIRS (default 65536); prints the status and the
 //       speed (wall time of push against pairs / 40e6). --frames: RGBX frames to stdout (the text then goes to
 //       stderr); --bits: the front end alone, every frame's picture stream (STREAM bytes) to OUT
+//   --narrow: a VTX in HDZero's narrow band (540p60). The status line says how many frames came in each format
+//   (720p60 960 x 720, 540p90 and 540p60 720 x 536); --frames writes each at its own size (the size goes to stderr)
 //   hdz_replay REC.cs16 --b REC-b.cs16 [--select] ...
 //       the second antenna's recording beside it: both decoded together. --select: one at a time instead
 //       (Diversity "Best": AntennaSelect in front of the one-antenna decoder, as the radio runs it, a decision
@@ -88,7 +90,17 @@ struct Args {
   double offset = -1.98e6, start = 0, seconds = 1e30, snr = 99;  // snr: dB of white noise to add (99: none)
   int avg = 8;
   size_t chunk = 65536;
-  bool frames = false, bench = false, osd = false, select = false;
+  bool frames = false, bench = false, osd = false, select = false, narrow = false;
+};
+
+// Frames decoded in each picture format (hdz.h F60, F90, F54).
+struct FormatCount {
+  uint64_t n[3] = {};
+  void add(const hdz::Format &f) { n[&f == &hdz::F90 ? 1 : &f == &hdz::F54 ? 2 : 0]++; }
+  void print(FILE *to) const {
+    std::fprintf(to, "formats 720p60 %llu 540p90 %llu 540p60 %llu\n", (unsigned long long)n[0], (unsigned long long)n[1],
+                 (unsigned long long)n[2]);
+  }
 };
 
 void print_status(const hdz::Status &s, double speed, FILE *to) {
@@ -121,27 +133,36 @@ int replay(const Args &a) {
   const int ants = a.b && !a.select ? 2 : 1;
   hdz::AntennaSelect sel;
   uint64_t on_b = 0, chunks = 0;
-  hdz::FrontEnd fe(a.offset, a.avg, ants);  // --bits: the front end alone
-  hdz::Decoder dec({a.offset, a.avg, ants});
+  hdz::FrontEnd fe(a.offset, a.avg, ants, a.narrow);  // --bits: the front end alone
+  hdz::Decoder dec({a.offset, a.avg, ants, a.narrow});
+  FormatCount formats;
   hdz::AntennaPrep prep;
   std::vector<int16_t> buf(2 * a.chunk), buf_b(in_b ? 2 * a.chunk : 0);
   std::vector<uint8_t> padded(hdz::STREAM);
   const auto on_cells = [&](const uint8_t *cells, size_t n, int, int) {
+    formats.add(fe.format());
     std::memcpy(padded.data(), cells, n);
     std::memset(padded.data() + n, 0, hdz::STREAM - n);
     if (std::fwrite(padded.data(), 1, padded.size(), bits) != padded.size()) die("cannot write ", a.bits);
   };
   // --frames keeps 60 frames a second: while no frame comes (lock lost, VTX off) the last good one is repeated
   // for every 1/60 s of input past the one after it, so a clip keeps real time (spec, Verification 3)
-  const size_t frame_bytes = size_t(hdz::W) * hdz::H * 4;
-  std::vector<uint8_t> last(a.frames ? frame_bytes : 0);
+  // (frames at their format's size: 960 x 720 x 4, or 720 x 536 x 4; a change of size mid-file is reported)
+  size_t frame_bytes = 0;
+  std::vector<uint8_t> last;
   bool have_last = false;
   uint64_t pairs = 0, last_at = 0, repeats = 0;
   const auto out_frame = [&](const uint8_t *rgbx) {
     if (std::fwrite(rgbx, 1, frame_bytes, stdout) != frame_bytes) die("cannot write frames");
   };
   const auto on_frame = [&](const uint8_t *rgbx) {
+    const hdz::Format &f = dec.format();
+    formats.add(f);
     if (!a.frames) return;
+    if (const size_t fb = size_t(f.w) * f.h * 4; fb != frame_bytes) {
+      std::fprintf(stderr, "hdz_replay: frames %s %d x %d from %.3f s\n", frame_bytes ? "now" : "are", f.w, f.h, double(pairs) / 40e6);
+      frame_bytes = fb, last.resize(fb), have_last = false;
+    }
     out_frame(rgbx);
     std::memcpy(last.data(), rgbx, frame_bytes);
     have_last = true, last_at = pairs, repeats = 0;
@@ -197,6 +218,7 @@ int replay(const Args &a) {
   if (bits && std::fclose(bits) != 0) die("cannot write ", a.bits);
   if (a.frames && std::fflush(stdout) != 0) die("cannot write frames");
   print_status(bits ? fe.status() : dec.status(), wall > 0 ? double(pairs) / 40e6 / wall : 0, a.frames ? stderr : stdout);
+  formats.print(a.frames ? stderr : stdout);
   if (a.osd) print_osd(bits ? fe.osd() : dec.osd(), a.frames ? stderr : stdout);
   if (a.select)
     std::fprintf(stderr, "select: %llu switches, %.0f %% of the time on B\n", (unsigned long long)sel.switches(),
@@ -230,7 +252,7 @@ int bench(const Args &a) {
   hdz::Profile prof;
   hdz::Status st{};
   for (int run = 0; run < 3; run++) {
-    hdz::Decoder dec({a.offset, a.avg, a.b ? 2 : 1});
+    hdz::Decoder dec({a.offset, a.avg, a.b ? 2 : 1, a.narrow});
     uint64_t sink = 0;
     const hdz::Decoder::FrameFn on_frame = [&](const uint8_t *rgbx) { sink += rgbx[0]; };
     const auto t0 = std::chrono::steady_clock::now();
@@ -271,9 +293,10 @@ int main(int argc, char **argv) {
       else if (!std::strcmp(argv[i], "--bench")) a.bench = true;
       else if (!std::strcmp(argv[i], "--osd")) a.osd = true;
       else if (!std::strcmp(argv[i], "--select")) a.select = true, a.chunk = 4096;
+      else if (!std::strcmp(argv[i], "--narrow")) a.narrow = true;
       else die("unknown argument ", argv[i]);
     }
     return a.bench ? bench(a) : replay(a);
   }
-  die("usage: hdz_replay --coef-from-bits CELLS_FILE FRAME OUT_PREFIX | --from-bits CELLS_FILE [--frame N] | REC.cs16 [--b REC-b.cs16 [--select]] [--offset HZ] [--start S] [--seconds S] [--snr DB] [--avg N] [--chunk PAIRS] [--osd] [--frames | --bits OUT]");
+  die("usage: hdz_replay --coef-from-bits CELLS_FILE FRAME OUT_PREFIX | --from-bits CELLS_FILE [--frame N] | REC.cs16 [--b REC-b.cs16 [--select]] [--offset HZ] [--start S] [--seconds S] [--snr DB] [--avg N] [--chunk PAIRS] [--narrow] [--osd] [--frames | --bits OUT]");
 }

@@ -335,7 +335,10 @@ private:
   void start_hdz();              // open(): the threads
   void stop_hdz();               // close(), after the DSP thread is gone
   void reset_hdz();              // DSP thread, on a mode change
-  void begin_watch_hdz();        // DSP thread: a new HDZero watch, before its tune
+  // DSP thread: a new HDZero watch of the carrier at hz, before its tune; returns the frequency to tune to (hz, or
+  // in the narrow band a centre beside it: hdz_tune_hz)
+  double begin_watch_hdz(double hz);
+  double hdz_tune_hz() const;    // DSP thread: where the watch in hand tunes (the carrier, or narrow_centre of it)
   void watch_hdz(Bank &b);
   void tick_hdz(double dt);      // DSP thread, once a second
   void log_status_hdz();         // under _m
@@ -362,6 +365,7 @@ private:
     std::vector<int16_t> iq_b;                // antenna B's bank, on its way to its resampler (_bq only)
     uint64_t watch;  // which watch it belongs to (a new one builds a new front end)
     double shift;    // where the carrier was before the resampler moved it to 0 Hz (the front end's offset)
+    bool narrow;     // HDZero's narrow band (540p60): 17 MS/s (the resamplers and front end of this watch)
     Stamps ts;
   };
   static constexpr size_t kFrontEndQueue = 256;  // ~50 ms
@@ -392,12 +396,14 @@ private:
   std::atomic<uint64_t> _edropped{0};
   double _eload = 0;  // under _m
   Stamps _eq_ts{};    // equalizer thread: the batch in hand's
+  const hdz::FrontEnd *_eq_fe = nullptr;  // equalizer thread: the front end equalizing (on_cells asks its format)
 
   // decode thread (and the helper it starts): picture streams from the equalizer, one per frame, or per strip of it
   struct HFrame {
     std::vector<uint8_t> cells;
     Stamps ts;
     int row0, row1;  // the picture rows to decode of it
+    const hdz::Format *fmt;  // its picture format (hdz.h: F60 960 x 720, F90 / F54 720 x 536)
   };
   static constexpr size_t kDecodeQueue = 4;  // frames (in strips: as many rows)
   std::thread _hdecoder;
@@ -410,6 +416,7 @@ private:
   double _hdload = 0;  // under _m: the decode thread's share of time on frames (the helper is busy about as long)
   // latency, the last second's means (under _m): usb_q, resample, front_end, equalize, decode_q, decode, frame
   float _hlat[7] = {};
+  const char *_hmode = "";  // under _m: the last frame's format, "720p60", "540p90" or "540p60"
 
   // DSP-thread state
   std::unique_ptr<hdz::Resampler> _rs;
@@ -421,6 +428,15 @@ private:
   hdz::FrontEnd::FrameFn _on_cells;  // used by the equalizer thread
   uint64_t _watch_id = 0;
   double _rs_shift = 0;
+  // HDZero's narrow band (540p60: the same OFDM on a 17 MHz clock, ~15 MHz wide) is found by trying: no frame for
+  // kHdzHuntMs, the other band. Once narrow frames come the adapter is retuned so the carrier sits 7.7-10.6 MHz
+  // from its centre: the adapter's notch at its centre then falls outside the signal instead of on ~14 of its
+  // carriers. Both kept from watch to watch (the same quad is likely next). From Play RX 0.9.3.47.
+  double _hdz_carrier = 0;   // DSP thread: the watched carrier (the tune may be beside it)
+  bool _hnarrow = false;     // DSP thread: this watch decodes the narrow band
+  bool _hnarrow_off = false; // DSP thread: ... with the carrier off the adapter's centre
+  int64_t _hhunt_ms = 0;     // DSP thread: when the band was last chosen or last gave frames
+  std::vector<double> _hnarrow_seen;  // DSP thread: carriers the last scan found in the narrow band
   std::vector<int16_t> _hiq;    // the bank as int16 I, Q (LA value x 16, as .cs16 recordings)
   std::vector<int16_t> _hiq_b;  // antenna B's
   // antenna B's resampler: a thread between the DSP thread and the front end's queue. Blocks come with antenna A

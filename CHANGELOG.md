@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **HDZero 90 fps and the narrow band.** A VTX in 540p90 (an HDZero Nano 90 at 90 fps: 720 × 536) and in HDZero's
+  narrow band (540p60, the same OFDM on a 17 MHz clock) now show a picture. The format is told apart by the spacing
+  of the frame headers; the narrow band is found by trying (no picture for 2 s: the other band), and once it gives
+  frames the adapter is retuned so its centre notch falls outside the signal. A scan finds narrow-band VTXs too.
+  The decoder work is [Play RX](https://github.com/scerstt/PlayRX)'s (0.9.3.47), brought into kepyur; not yet
+  tried on a phone.
+
 ## v0.0.2 — 2026-12-05
 
 - **Analog keeps its picture on a weak signal.** Where the picture used to tear, drop fields and go to

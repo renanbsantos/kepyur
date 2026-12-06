@@ -422,14 +422,15 @@ void Radio::dsp_loop() {
           _dropped_at_watch = drops();
         }
         int rate = 1;  // HDZero: always 40 MS/s (it occupies 23.4 MHz)
+        double tune_hz = hz;  // HDZero's narrow band: a centre beside the carrier (begin_watch_hdz)
 #if KP_HDZ
-        if (kind == Kind::Hdz) begin_watch_hdz();
+        if (kind == Kind::Hdz) tune_hz = begin_watch_hdz(hz);
         else
 #endif
           rate = begin_watch_analog();
         KP_LOGI("radio: watch %.3f MHz as %s at %.0f MS/s", hz / 1e6, kind_name(kind),
                 wsdr::Receiver::rate_of(rate) / 1e6);
-        tune(hz, rate, kind);
+        tune(tune_hz, rate, kind);
         _live = static_cast<int>(kind);
       } else if (mode == Mode::Scan) {
         int systems;
@@ -438,6 +439,9 @@ void Radio::dsp_loop() {
           systems = _scan_systems;
         }
         _plan.clear();
+#if KP_HDZ
+        _hnarrow_seen.clear();  // what this scan finds in HDZero's narrow band
+#endif
         // HDZero's channels first: its eight steps are done in a third of a second
         if (KP_HDZ && (systems & kHdz))
           for (const auto &ch : kRaceband) _plan.push_back({Kind::Hdz, ch.second, ch.first});

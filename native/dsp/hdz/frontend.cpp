@@ -19,9 +19,15 @@ constexpr double FS = 27e6, SP = FS / N;  // sample rate, carrier spacing
 constexpr int ACQ_SYMS = 200;             // symbols cp_start averages (ofdm.symbols)
 constexpr int SEARCH_SYMS = 64;           // symbols whose power lines the band up with the mask
 constexpr int HOLD = 512;                 // symbols (20 ms) without pilot coherence before the lock is given up
-constexpr int LONG_EVERY = 7;             // frames are FRAME symbols apart and every 7th FRAME + 1 (60.00 Hz)
-constexpr int CYCLE = LONG_EVERY * FRAME + 1;      // symbols in 7 frames
-constexpr unsigned ANY_CYCLE = (1u << LONG_EVERY) - 1;  // FrontEnd::cycle_ with nothing known
+// the frames' cycle (FrontEnd::cycle_): symbols in long_every frames, and its places with nothing known
+constexpr int cycle_len(const Format &f) { return f.long_every * f.frame + 1; }
+constexpr unsigned any_cycle(const Format &f) { return (1u << f.long_every) - 1; }
+// gap symbols are whole frames of f: f.frame each and one more about every f.long_every-th (now and then one later)
+bool whole_frames_of(const Format &f, uint64_t gap) {
+  const int cyc = cycle_len(f);
+  const int64_t n = int64_t((gap * f.long_every + cyc / 2) / cyc), longs = int64_t(gap) - n * f.frame;
+  return n >= 1 && longs >= 0 && longs <= n / f.long_every + 1;
+}
 constexpr int FLY_MAX = 30;               // frames (0.5 s) started on schedule without their header being seen
 constexpr int GAIN_EVERY = 4;             // symbols equalized by one working-out of the channel's gains (a pilot cycle)
 // A symbol is a picture symbol (16QAM: a quarter of its cells on the inner points) or not (the header's and the
@@ -190,13 +196,13 @@ void channel_gain(const float *h2r, const float *h2i, const float *cnt, float *a
 
 }  // namespace
 
-FrontEnd::FrontEnd(double offset_hz, int avg_cycles, int antennas)
+FrontEnd::FrontEnd(double offset_hz, int avg_cycles, int antennas, bool narrow)
     : offset_hz_(offset_hz),
       avg_(4 * std::max(1, avg_cycles)),
       ants_(antennas == 2 ? 2 : 1),
       look_(avg_ / 2 - 1),
-      rs_(offset_hz),
-      rs_b_(offset_hz),
+      rs_(offset_hz, narrow),
+      rs_b_(offset_hz, narrow),
       rs_out_(4096 * 27 / 40 + 2),
       rs_out_b_(ants_ == 2 ? rs_out_.size() : 0),
       // (the second antenna's buffers are empty with one antenna, and the first's are allocated in the order they
@@ -219,6 +225,7 @@ FrontEnd::FrontEnd(double offset_hz, int avg_cycles, int antennas)
       pow_bins_(N),
       seen_(look_ + 1, Seen{nullptr, 0}),
       cells_(STREAM) {
+  narrow_ = narrow, fmt_ = narrow ? &F54 : &F60, cycle_ = any_cycle(*fmt_);
   if (ants_ == 2) rs_.remove_dc(), rs_b_.remove_dc();  // (push only: push_resampled's caller has its own resamplers)
 }
 
@@ -363,7 +370,7 @@ void FrontEnd::eq_event(EqIn::Kind k) {
 void FrontEnd::eq_apply(EqIn::Kind k) {
   if (k == EqIn::Unlock && in_frame_) dropped_++;
   in_frame_ = false, special_run_ = 0;
-  have_start_ = have_odd_ = false, cycle_ = ANY_CYCLE, fly_ = 0;
+  have_start_ = have_odd_ = have_hdr_ = fmt_by_gap_ = false, cycle_ = any_cycle(*fmt_), fly_ = 0;
   inner_mid_ = INNER_CLEAN, std::fill(std::begin(inner_), std::end(inner_), INNER_CLEAN);
   for (Seen &s : seen_) s.in = nullptr;
   gain_ok_ = false;
@@ -720,37 +727,56 @@ int FrontEnd::equalize_symbol(uint64_t s, const cf *band, int ph, const float *h
   // frames: ofdm.frame_starts (a run of 13 QPSK-like symbols, the frame starts 3 before it), then the picture
   // symbols' cells, thumb.picture_symbols / stream_bits
   // A fade, or an input too strong, can take a header and leave the picture symbols after it. The frames come
-  // FRAME symbols apart and every 7th FRAME + 1. cycle_ holds the places in that cycle of 7 the current frame can
-  // still have (a bit each; the long gap follows place 6): every header seen strikes those that do not fit the
-  // symbols since the last start. With one place left the next frame is started on schedule when its header does
-  // not show, for FLY_MAX frames in a row at most.
+  // f.frame symbols apart and every f.long_every-th one more (60 fps: 426 and every 7th; 90 fps: 284 and every 11th).
+  // cycle_ holds the places in that cycle the current frame can still have (a bit each; the long gap follows the
+  // last place): every header seen strikes those that do not fit the symbols since the last start. With one place
+  // left the next frame is started on schedule when its header does not show, for FLY_MAX frames in a row at most.
   special_run_ = special ? special_run_ + 1 : 0;
   bool seen = special_run_ == 13 && s >= 15;
-  const bool known = (cycle_ & (cycle_ - 1)) == 0;
   const uint64_t start = s - 15;
-  const bool recent = have_start_ && start - frame_start_ < 64 * CYCLE;
+  // Which format, by the headers' spacing: 720p60's frames are 426 symbols, 540p90's 284, 540p60's (narrow) 268.
+  // Headers a few frames of another format apart, and not of this one, switch to it (2 x 426 = 3 x 284 is both:
+  // it stays); headers this format's frames apart confirm it. Until then the header's length decides (below). (A
+  // Nano 90 at 720p60 showed whole frames of noise ~8 times a second with the length alone, 0.9.3.45 / 0.9.3.46.)
+  if (seen) {
+    if (have_hdr_ && start > last_hdr_ && start - last_hdr_ <= uint64_t(3 * F60.frame + 3)) {
+      const uint64_t gap = start - last_hdr_;
+      if (whole_frames_of(*fmt_, gap)) {
+        fmt_by_gap_ = true;
+      } else {
+        const Format *const cand[2] = {narrow_ ? &F54 : &F60, narrow_ ? nullptr : &F90};
+        const Format *other = nullptr;
+        int fit = 0;
+        for (const Format *c : cand)
+          if (c && c != fmt_ && whole_frames_of(*c, gap)) other = c, fit++;
+        if (fit == 1) fmt_ = other, cycle_ = any_cycle(*other), fmt_by_gap_ = true;
+      }
+    }
+    have_hdr_ = true, last_hdr_ = start;
+  }
+  const Format &f = *fmt_;
+  const int cyc = cycle_len(f);
+  const bool known = (cycle_ & (cycle_ - 1)) == 0;
+  const bool recent = have_start_ && start - frame_start_ < uint64_t(64 * cyc);
   // A header where no frame can begin is noise's (a fade's end, samples that were zeros: MEASURED on phone-124122,
   // 125 such in 4 s, each a frame cut short and a frame of noise begun). It starts nothing, unless the header before
   // it was such a one too and this one is whole frames after that one: the frames have moved. Whole frames apart:
-  // FRAME symbols each and a symbol more for about every 7th (now and then the 8th: the cycle of 7 is not exact, so
-  // this does not go by cycle_).
-  const auto whole_frames = [](uint64_t gap) {
-    const int64_t n = int64_t((gap * LONG_EVERY + CYCLE / 2) / CYCLE), longs = int64_t(gap) - n * FRAME;
-    return n >= 1 && longs >= 0 && longs <= n / LONG_EVERY + 1;
-  };
+  // f.frame symbols each and a symbol more for about every f.long_every-th (now and then one later: the cycle is not
+  // exact, so this does not go by cycle_).
+  const auto whole_frames = [&f](uint64_t gap) { return whole_frames_of(f, gap); };
   // (a frame started on schedule a symbol before its header shows was started a symbol early: the header has it)
   if (seen && recent && !whole_frames(start - frame_start_) && !(frame_sched_ && start - frame_start_ == 1)) {
     seen = have_odd_ && whole_frames(start - odd_start_);
     have_odd_ = true, odd_start_ = start;
   }
-  const bool due = !seen && known && fly_ < FLY_MAX && s == frame_start_ + FRAME + (cycle_ == 1 << (LONG_EVERY - 1)) + 15;
+  const bool due = !seen && known && fly_ < FLY_MAX && s == frame_start_ + f.frame + (cycle_ == 1u << (f.long_every - 1)) + 15;
   if (seen || due) {
     const uint64_t gap = have_start_ ? start - frame_start_ : 0;
-    const int n = int((gap * LONG_EVERY + CYCLE / 2) / CYCLE), longs = int(gap) - n * FRAME;  // frames, long gaps passed
+    const int n = int((gap * f.long_every + cyc / 2) / cyc), longs = int(gap) - n * f.frame;  // frames, long gaps passed
     unsigned next = 0;
-    for (int c = 0; c < LONG_EVERY; c++)
-      if ((cycle_ >> c & 1) && (c + n) / LONG_EVERY == longs) next |= 1u << (c + n) % LONG_EVERY;
-    cycle_ = have_start_ && gap < 64 * CYCLE && next ? next : ANY_CYCLE;
+    for (int c = 0; c < f.long_every; c++)
+      if ((cycle_ >> c & 1) && (c + n) / f.long_every == longs) next |= 1u << (c + n) % f.long_every;
+    cycle_ = have_start_ && gap < uint64_t(64 * cyc) && next ? next : any_cycle(f);
     have_odd_ = false;
     fly_ = due ? fly_ + 1 : 0;
     frame_sched_ = due, frame_syms_ = frame_bad_ = frame_noise_ = strip_syms_ = strip_noise_ = 0;
@@ -761,6 +787,17 @@ int FrontEnd::equalize_symbol(uint64_t s, const cf *band, int ph, const float *h
     row_out_ = 0;
   }
   if (!in_frame_ || s < frame_start_ + 17) return 0;
+  // Which format: the 60 fps header's QPSK-like run is 13 symbols, the picture follows at 17; the 90 fps one's runs
+  // on to about 36 (MEASURED: 33 to 36 after the 3). So a run still going at 17 that began at 3 is a 90 fps header,
+  // a picture symbol there a 60 fps one; anything else (a frame on schedule, a run cut short) leaves it as it was.
+  // A change starts the cycle over (the other format's frames are another length). Only until the headers' spacing
+  // has said which (above): that is the format's own measure, the header's length a first guess.
+  if (s == frame_start_ + 17 && !frame_sched_ && !fmt_by_gap_) {
+    // (narrow: 540p60 has the 90 fps header)
+    const Format *now = special_run_ >= 15 ? (narrow_ ? &F54 : &F90) : special_run_ == 0 ? &F60 : fmt_;
+    if (now != fmt_) fmt_ = now, cycle_ = any_cycle(*now);
+  }
+  const Format &g = *fmt_;
   frame_syms_++, frame_bad_ += err > BAD_SYM * na;
   frame_noise_ += share > INNER_NOISE, strip_syms_++, strip_noise_ += share > INNER_NOISE;
   if (picture) {
@@ -776,14 +813,14 @@ int FrontEnd::equalize_symbol(uint64_t s, const cf *band, int ph, const float *h
       }
     }
     const uint16_t *at = LAY.cell[ph];
-    const size_t n = std::min<size_t>(LAY.n_cell[ph], STREAM - n_cells_);
+    const size_t n = std::min<size_t>(LAY.n_cell[ph], g.stream - n_cells_);
     for (size_t i = 0; i < n; i++) cells_[n_cells_ + i] = c[at[i]];
     n_cells_ += n;
   }
-  if (s != frame_start_ + FRAME - 1) {
+  if (s != frame_start_ + g.frame - 1) {
     // strips: the rows whose cells are all here, once there are enough of them. Not of a frame started without a
     // header: whether that one is a picture is known at its end only (below)
-    const int rows = int(n_cells_ / (UNITS * UNIT));
+    const int rows = int(n_cells_ / size_t(g.units * g.unit));
     if (!(strip_rows_ > 0 && !frame_sched_ && rows - row_out_ >= strip_rows_)) return 0;
     const bool noise = 2 * strip_noise_ > strip_syms_;  // a strip of noise: its rows are passed over
     strip_syms_ = strip_noise_ = 0;
@@ -798,7 +835,7 @@ int FrontEnd::equalize_symbol(uint64_t s, const cf *band, int ph, const float *h
     return 0;
   }
   frames_++;
-  return ROWS;
+  return g.rows;
 }
 
 Status FrontEnd::status() const {

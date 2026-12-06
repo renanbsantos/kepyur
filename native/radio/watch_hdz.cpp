@@ -19,12 +19,26 @@ namespace {
 constexpr double kScanCapture = 0.03; // s of IQ per scan step: the decoder's lock-on reads ~10 ms, then tracks
 constexpr int kGainBanks = 488;       // the gain controller's stretch: 100 ms
 constexpr int kAvgCycles = 8;         // scattered-pilot cycles the front end's channel estimate averages
+constexpr int64_t kHdzHuntMs = 2000;  // no frame this long: try the other band (Radio::_hnarrow)
 // Latency's fixed part, ms: the mean age of `rows` picture rows when the equalizer gives them out together (a
 // whole frame, or a strip). Half of their share of the symbols a frame's picture takes (its first 17 are the
 // header: FrontEnd::equalize_symbol), and the symbols it waits for after their last before that one is equalized
-// (FrontEnd: look_ = half the channel window - 1), at 27 MS/s.
-constexpr double rows_age_ms(int rows) {
-  return ((hdz::FRAME - 17) * rows / double(hdz::ROWS) / 2 + (4 * kAvgCycles / 2 - 1)) * hdz::T / 27e6 * 1e3;
+// (FrontEnd: look_ = half the channel window - 1), at 27 MS/s (the narrow band: 17).
+double rows_age_ms(int rows, const hdz::Format &f) {
+  const double clock = &f == &hdz::F54 ? 17e6 : 27e6;
+  return ((f.frame - 17) * rows / double(f.rows) / 2 + (4 * kAvgCycles / 2 - 1)) * hdz::T / clock * 1e3;
+}
+const char *mode_name(const hdz::Format &f) { return &f == &hdz::F90 ? "540p90" : &f == &hdz::F54 ? "540p60" : "720p60"; }
+// HDZero's narrow band (Radio::_hnarrow): a centre on the 5 MHz grid with the carrier 7.7-10.6 MHz beside it, the
+// nearest: the signal (+-7.4 MHz) clear of the centre's notch and inside the 40 MHz. 0: none (never on Raceband).
+double narrow_centre(double hz) {
+  const double c0 = std::round(hz / 5e6) * 5e6;
+  double best = 0, err = 1e18;
+  for (int k = -3; k <= 3; k++) {
+    const double c = c0 + k * 5e6, d = std::fabs(hz - c);
+    if (d >= 7.7e6 && d <= 10.6e6 && d < err) err = d, best = c;
+  }
+  return best;
 }
 float ms_between(Radio::Clock::time_point a, Radio::Clock::time_point b) {
   return std::chrono::duration<float, std::milli>(b - a).count();
@@ -126,12 +140,27 @@ void Radio::reset_hdz() {
   }
 }
 
-void Radio::begin_watch_hdz() {
-  std::lock_guard<std::mutex> l(_m);
-  _vstat = {};
-  _last_frame_ms = -1;
-  _osd = {}, _osd_gen++;
-  for (auto &v : _hlat) v = 0;
+double Radio::begin_watch_hdz(double hz) {
+  _hdz_carrier = hz;
+  _hhunt_ms = now_ms();
+  // a carrier the last scan found in the narrow band starts there (else the band of the watch before)
+  for (double f : _hnarrow_seen)
+    if (std::fabs(f - hz) < 1e6) _hnarrow = true;
+  if (!_hnarrow) _hnarrow_off = false;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    _vstat = {};
+    _last_frame_ms = -1;
+    _osd = {}, _osd_gen++;
+    _hmode = "";
+    for (auto &v : _hlat) v = 0;
+  }
+  return hdz_tune_hz();
+}
+
+double Radio::hdz_tune_hz() const {
+  const double c = _hnarrow && _hnarrow_off ? narrow_centre(_hdz_carrier) : 0;
+  return c > 0 ? c : _hdz_carrier;
 }
 
 void Radio::tick_hdz(double dt) {
@@ -156,10 +185,31 @@ void Radio::watch_hdz(Bank &b) {
   }
   // ignore banks from before the retune
   if (std::fabs(b.centre_hz + b.shift_hz - req) > 1e3 || b.fs != kFs) return;
-  if (!_rs || b.shift_hz != _rs_shift) {
-    // the carrier sits at shift_hz (requested - hardware centre) in the samples
-    _rs = std::make_unique<hdz::Resampler>(b.shift_hz);
-    _rs_shift = b.shift_hz;
+  // where the carrier sits in the samples: shift_hz (requested - hardware centre) when the carrier is what was
+  // tuned to; in the narrow band tuned beside it, the carrier's distance from the centre
+  const double shift = _hdz_carrier - b.centre_hz;
+  {  // the band: normal (720p60, 540p90) or narrow (540p60), by trying; narrow frames: the carrier off centre
+    const int64_t now = now_ms(), last = _last_frame_ms;
+    const bool framing = last >= 0 && now - last < 1000;
+    if (framing) _hhunt_ms = now;
+    bool retune = false;
+    if (!framing && now - _hhunt_ms > kHdzHuntMs) {
+      _hnarrow = !_hnarrow, _hhunt_ms = now, _rs.reset();
+      KP_LOGI("radio: HDZero, no picture: trying the %s band", _hnarrow ? "narrow (540p60)" : "normal");
+      if (!_hnarrow && _hnarrow_off) retune = true, _hnarrow_off = false;  // back to the carrier for the normal band
+    } else if (framing && _hnarrow && !_hnarrow_off && std::fabs(shift) < 7.7e6 && narrow_centre(_hdz_carrier) > 0) {
+      retune = true, _hnarrow_off = true;
+      KP_LOGI("radio: HDZero narrow band (540p60): moving the carrier off the adapter's centre");
+    }
+    if (retune) {
+      tune(hdz_tune_hz(), 1, Kind::Hdz);
+      return;
+    }
+  }
+  if (!_rs || shift != _rs_shift || _rs->narrow() != _hnarrow) {
+    // the carrier sits at `shift` in the samples
+    _rs = std::make_unique<hdz::Resampler>(shift, _hnarrow);
+    _rs_shift = shift;
     _watch_id++;
     bool two, best, asked;
     {
@@ -179,7 +229,8 @@ void Radio::watch_hdz(Bank &b) {
     _ant_active = best ? 0 : -1;
     _lv_power = _lv_power_b = 0;
     _lv_banks = 0;
-    KP_LOGI("radio: watching, carrier at %+.3f MHz of the centre %.1f MHz, %s", b.shift_hz / 1e6, b.centre_hz / 1e6,
+    KP_LOGI("radio: watching%s, carrier at %+.3f MHz of the centre %.1f MHz, %s", _hnarrow ? " the narrow band" : "",
+            shift / 1e6, b.centre_hz / 1e6,
             two ? "two antennas, combined" : best ? "two antennas, the better one at a time" : "one antenna");
   } else if (b.gen != _gen_seen) {
     // same settings: keep the front end; it re-locks onto the restarted stream within a frame
@@ -215,7 +266,7 @@ void Radio::watch_hdz(Bank &b) {
   const size_t pairs = _hiq.size() / 2;
   y.resize(pairs * hdz::Resampler::UP / hdz::Resampler::DOWN + 2);
   y.resize(_rs->process(_hiq.data(), pairs, y.data()));
-  FBlock blk{std::move(y), {}, {}, _watch_id, _rs_shift, {b.t, t_in}};
+  FBlock blk{std::move(y), {}, {}, _watch_id, _rs_shift, _hnarrow, {b.t, t_in}};
   if (_two) {  // on to antenna B's resampler (resample_b_loop), which queues it for the front end
     {
       std::unique_lock<std::mutex> l(_bm);
@@ -271,7 +322,7 @@ void Radio::resample_b_loop() {
     _bcv.notify_all();  // room for the DSP thread
     const auto t0 = Clock::now();
     if (!rs || blk.watch != watch) {
-      rs = std::make_unique<hdz::Resampler>(blk.shift);
+      rs = std::make_unique<hdz::Resampler>(blk.shift, blk.narrow);
       rs->remove_dc();
       prep = {};
       watch = blk.watch;
@@ -384,7 +435,7 @@ void Radio::frontend_loop() {
       t_prev = ta;
       cpu_prev = cpu;
       if (!fe || blk.watch != watch) {
-        fe = std::make_shared<hdz::FrontEnd>(blk.shift, kAvgCycles, blk.y_b.empty() ? 1 : 2);
+        fe = std::make_shared<hdz::FrontEnd>(blk.shift, kAvgCycles, blk.y_b.empty() ? 1 : 2, blk.narrow);
         watch = blk.watch;
       }
       std::vector<hdz::EqIn> syms;
@@ -468,8 +519,10 @@ void Radio::equalize_loop() {
       if (b.gap) b.fe->equalize_gap();  // symbols are missing: as an unlock, the frame in progress is dropped and the next start awaited
       done.clear();
       _eq_ts = b.ts;
+      _eq_fe = b.fe.get();
       b.fe->set_strips(_strips ? _hdz_rows.load() : 0);
       b.fe->equalize(std::move(b.syms), _on_cells, done);  // (it keeps the batch a few rounds: hdz::EqIn)
+      _eq_fe = nullptr;
       if (const hdz::Osd &o = b.fe->osd(); o.packets != link_packets || b.fe.get() != link_fe) {
         std::lock_guard<std::mutex> l(_m);
         if (o.serial != _osd.serial || b.fe.get() != link_fe) _osd_gen++;
@@ -503,9 +556,11 @@ void Radio::on_cells(const uint8_t *cells, size_t n, int row0, int row1) {
       _hdpool.pop_back();
     }
   }
+  // the frame's format: the front end's as it gives these rows (60 fps 960 x 720, or 720 x 536)
+  const hdz::Format *fmt = _eq_fe ? &_eq_fe->format() : &hdz::F60;
   // the new rows' cells only, in their place: decode_rows reads no others (and what a vector from the pool has
   // before them is of an older frame)
-  const size_t from = std::min(n, size_t(row0) * hdz::UNITS * hdz::UNIT);
+  const size_t from = std::min(n, size_t(row0) * fmt->units * fmt->unit);
   v.resize(n);
   std::copy(cells + from, cells + n, v.begin() + from);
   {
@@ -519,7 +574,7 @@ void Radio::on_cells(const uint8_t *cells, size_t n, int row0, int row1) {
     }
     Stamps ts = _eq_ts;  // of the batch whose symbols completed these rows
     ts[4] = Clock::now();
-    _hdq.push_back(HFrame{std::move(v), ts, row0, row1});
+    _hdq.push_back(HFrame{std::move(v), ts, row0, row1, fmt});
   }
   _hdqcv.notify_one();
 }
@@ -535,8 +590,9 @@ void Radio::decode_hdz_loop() {
   const std::vector<uint8_t> *job = nullptr;  // under hm: a frame the helper has not joined yet
   bool helping = false, quit = false;         // under hm
   std::atomic<int> next_row{0}, end_row{0};  // of the rows in hand: the next not taken, and where they end
+  const hdz::Format *fmt = &hdz::F60;        // of the rows in hand (set before the helper is given them)
   const auto rows = [&](const std::vector<uint8_t> &cells) {
-    for (int r; (r = next_row.fetch_add(1)) < end_row;) hdz::decode_rows(cells.data(), cells.size(), rgbx.data(), r, r + 1);
+    for (int r; (r = next_row.fetch_add(1)) < end_row;) hdz::decode_rows(*fmt, cells.data(), cells.size(), rgbx.data(), r, r + 1);
   };
   std::thread helper([&] {
     boost_thread("decode helper");
@@ -569,6 +625,7 @@ void Radio::decode_hdz_loop() {
         cells = std::move(_hdq.front().cells);
         ts = _hdq.front().ts;
         row0 = _hdq.front().row0, row1 = _hdq.front().row1;
+        fmt = _hdq.front().fmt;
         _hdq.pop_front();
       }
     }
@@ -588,16 +645,18 @@ void Radio::decode_hdz_loop() {
         job = nullptr;  // if the helper never woke, this thread did every row
         hcv.wait(l, [&] { return !helping; });
       }
-      if (_live == static_cast<int>(Kind::Hdz)) _frames(Frame{rgbx.data(), hdz::W, hdz::H, nullptr, 8 * row0, 8 * row1});
-      if (row1 == hdz::ROWS) {  // a frame is done: with its last strip
+      if (_live == static_cast<int>(Kind::Hdz)) _frames(Frame{rgbx.data(), fmt->w, fmt->h, nullptr, 8 * row0, 8 * row1});
+      if (row1 == fmt->rows) {  // a frame is done: with its last strip
         _decoded++;
         _last_frame_ms = now_ms();
+        std::lock_guard<std::mutex> l(_m);
+        _hmode = mode_name(*fmt);
       }
       const auto tb = Clock::now();
       for (int i = 0; i < 4; i++) lat_sum[i] += ms_between(ts[i], ts[i + 1]);
       lat_sum[4] += ms_between(ts[4], ta);
       lat_sum[5] += ms_between(ta, tb);
-      lat_sum[6] += rows_age_ms(row1 - row0);
+      lat_sum[6] += rows_age_ms(row1 - row0, *fmt);
       lat_n++;
       busy += std::chrono::duration<double>(tb - ta).count();
       std::lock_guard<std::mutex> l(_hdqm);
@@ -651,19 +710,28 @@ void Radio::scan_hdz(Bank &b) {
 
 void Radio::scan_hdz_done() {
   const ScanStep ch = scan_next();
-  hdz::FrontEnd fe(_cap_shift);
-  fe.push(_hcap.data(), _hcap.size() / 2, [](const uint8_t *, size_t, int, int) {});
-  const hdz::Status st = fe.status();
+  hdz::Status st;
+  bool narrow = false;
+  for (int k = 0; k < 2; k++) {  // the normal band, then (no lock) the narrow one (540p60)
+    hdz::FrontEnd fe(_cap_shift, kAvgCycles, 1, k == 1);
+    fe.push(_hcap.data(), _hcap.size() / 2, [](const uint8_t *, size_t, int, int) {});
+    st = fe.status();
+    if (st.locked) {
+      narrow = k == 1;
+      break;
+    }
+  }
   KP_LOGI("scan: %s %.0f MHz centre %.1f -> %s evm %.1f dB", ch.name, ch.hz / 1e6, _cap_centre / 1e6,
-          st.locked ? "HDZERO" : "no lock", st.evm_db);
+          st.locked ? narrow ? "HDZERO narrow" : "HDZERO" : "no lock", st.evm_db);
   _hcap.clear();
   std::vector<Pilot> found;
   if (st.locked) {
+    if (narrow) _hnarrow_seen.push_back(ch.hz);
     Pilot pl;
     pl.kind = Kind::Hdz;
     pl.hz = ch.hz;
     pl.name = ch.name;
-    pl.std_name = "HDZero";
+    pl.std_name = narrow ? "HDZero 540p60" : "HDZero";
     pl.evm_db = static_cast<float>(st.evm_db);
     pl.seen_ms = now_ms();
     found.push_back(pl);
@@ -739,7 +807,7 @@ void Radio::status_hdz(std::ostream &o) {
   }
   o << ",\"video\":{\"locked\":" << (_vstat.locked ? "true" : "false") << ",\"carrier_hz\":" << _vstat.carrier_hz
     << ",\"clock_ppm\":" << _vstat.clock_ppm << ",\"evm_db\":" << _vstat.evm_db << ",\"frames\":" << _vstat.frames
-    << ",\"dropped\":" << _vstat.dropped << ",\"fps\":" << _hfps << ",\"frame_age_ms\":"
+    << ",\"dropped\":" << _vstat.dropped << ",\"fps\":" << _hfps << ",\"mode\":\"" << _hmode << "\"" << ",\"frame_age_ms\":"
     << (_last_frame_ms < 0 ? -1 : now_ms() - _last_frame_ms) << "}";
   std::string fc;  // the flight controller's name as the VTX sends it ("BTFL"; ff ff ff ff without one): bytes off the air
   for (int i = 1; i < 5 && _osd.have_status; i++)
