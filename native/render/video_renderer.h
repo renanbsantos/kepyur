@@ -5,6 +5,7 @@
 // No EGL here: the caller makes a context current (the app: native/jni, on its render thread; the bench:
 // native/tools/kp_render.cpp, off screen) and calls init(), then upload() / draw(), all on that one thread.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -83,6 +84,10 @@ public:
   bool draw_band(unsigned target, int view_w, int view_h, const ViewOpts &view, const Scene &scene, int y0, int y1);
   // What draw() drew is not there any more (a new surface): draw_band() refuses until the next draw().
   void forget_drawn() { _drawn.any = false; }
+  // Debug (KP_FB_BLEND=0): draw_band() with blending off. It draws the picture alone, whose alpha is 1: the same
+  // pixels, without reading what is under them. Any thread.
+  void set_band_blend(bool on) { _band_blend = on; }
+  bool band_blend() const { return _band_blend; }
 
 private:
   void ensure_card(float aspect, const std::string &label);
@@ -105,6 +110,7 @@ private:
   int _tex_w = 0, _tex_h = 0, _card_w = 0, _card_h = 0;
   std::string _card_label;  // what the card made says
   bool _have = false;
+  std::atomic<bool> _band_blend{true};  // set_band_blend
   // uniform locations
   int _u_rect = -1, _u_size = -1, _u_gain = -1, _u_alpha = -1, _u_bicubic = -1, _u_clip = -1, _u_radius = -1;
 };

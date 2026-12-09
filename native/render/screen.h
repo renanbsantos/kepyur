@@ -10,6 +10,7 @@
 // it gives any (display_timing.h).
 #pragma once
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <android/native_window.h>
 #include <pthread.h>
@@ -146,15 +147,23 @@ public:
   //   KP_FB_SWAP0       eglSwapInterval(0) on the surface (kepyur leaves the default, 1)
   //   KP_FB_FENCE       a strip waited for with a fence (kepyur: glFinish)
   //   KP_FB_BAND        a strip drawn over its own band only (kepyur: the whole screen, scissored to the band)
-  // The first two take effect with EGL started again on the window, which this does at once.
+  //   KP_FB_BLEND       blending on while a strip is drawn over its band (kepyur draws with none; with the picture
+  //                     alone its alpha is 1, so the pixels are the same either way)
+  // and two that are neither's way, off unless asked for:
+  //   KP_FB_PRESERVE    EGL_SWAP_BEHAVIOR = EGL_BUFFER_PRESERVED on the surface
+  //   KP_FB_CONFIG      the EGL config chosen as kepyur does: the first that can be single-buffered
+  // All but FENCE, BAND and BLEND take effect with EGL started again on the window, which this does at once.
   bool set_front_test(const std::string &k, bool on) {
     std::lock_guard<std::mutex> l(_m);
     if (k == "KP_FB_TIMESTAMPS") _fb_timestamps = on;
     else if (k == "KP_FB_SWAP0") _fb_swap0 = on;
     else if (k == "KP_FB_FENCE") _fb_fence = on;
     else if (k == "KP_FB_BAND") _fb_band = on;
+    else if (k == "KP_FB_BLEND") _gl.set_band_blend(on);
+    else if (k == "KP_FB_PRESERVE") _fb_preserve = on;
+    else if (k == "KP_FB_CONFIG") _fb_config = on;
     else return false;
-    if (k == "KP_FB_TIMESTAMPS" || k == "KP_FB_SWAP0") {
+    if (k == "KP_FB_TIMESTAMPS" || k == "KP_FB_SWAP0" || k == "KP_FB_PRESERVE" || k == "KP_FB_CONFIG") {
       _rebuild = _rebuild_anyway = true;
       _cv.notify_one();
     }
@@ -349,7 +358,23 @@ private:
   // 8-bit config at all gets its first choice.
   // want_front (front-buffer drawing): one that can be made single-buffered comes before one with a depth buffer,
   // but after opaque and no multisampling.
-  static EGLConfig pick_config(EGLDisplay dpy, bool want_front) {
+  static EGLConfig pick_config(EGLDisplay dpy, bool want_front, bool as_kepyur = false) {
+    if (want_front && as_kepyur) {  // KP_FB_CONFIG: the driver's first that can be single-buffered
+      const EGLint mut[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_MUTABLE_RENDER_BUFFER_BIT_KHR,
+                            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+      EGLConfig c = nullptr;
+      EGLint m = 0;
+      if (eglChooseConfig(dpy, mut, &c, 1, &m) && m >= 1) {
+        EGLint a = -1, vis = -1;
+        eglGetConfigAttrib(dpy, c, EGL_ALPHA_SIZE, &a);
+        eglGetConfigAttrib(dpy, c, EGL_NATIVE_VISUAL_ID, &vis);
+        KP_LOGI("screen: EGL config as kepyur picks it: the first that can be single-buffered (A%d, native visual 0x%x)",
+                a, vis);
+        return c;
+      }
+      KP_LOGW("screen: no EGL config can be single-buffered: picked the usual way");
+    }
     const EGLint attr[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
                            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
     EGLint n = 0;
@@ -393,7 +418,7 @@ private:
       _front_possible = FrontBuffer::available(_dpy);
       _front_built = front_asked();
     }
-    _cfg = pick_config(_dpy, _front_built && _front_possible);
+    _cfg = pick_config(_dpy, _front_built && _front_possible, _fb_config);
     if (!_cfg) {
       KP_LOGE("screen: no OpenGL ES 3 config (0x%x)", eglGetError());
       return false;
@@ -436,10 +461,16 @@ private:
     // newest one. Waiting would add up to a refresh period of delay and stall this thread behind it.
     if (!_front_built || _fb_swap0) eglSwapInterval(_dpy, 0);
     if (!_front_built || _fb_timestamps) _timing.attach(_dpy, _surf);
-    KP_LOGI("screen: surface for %s: swap interval %s, frame timestamps %s, strips waited for by %s, drawn %s",
+    if (_front_built && _fb_preserve) {
+      const bool ok = eglSurfaceAttrib(_dpy, _surf, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED);
+      KP_LOGI("screen: swap behaviour preserved: %s", ok ? "yes" : "refused");
+      if (!ok) eglGetError();
+    }
+    KP_LOGI("screen: surface for %s: swap interval %s, frame timestamps %s, strips waited for by %s, drawn %s, "
+            "band blending %s",
             _front_built ? "front-buffer drawing" : "the compositor", !_front_built || _fb_swap0 ? "0" : "left at 1",
             !_front_built || _fb_timestamps ? "on" : "off", _fb_fence.load() ? "fence" : "glFinish",
-            _fb_band.load() ? "over their band" : "whole");
+            _fb_band.load() ? "over their band" : "whole", _gl.band_blend() ? "on" : "off");
     _lat.forget();
     if (!_gl_ready) {
       _gl_ready = _gl.init();
@@ -648,6 +679,7 @@ private:
   bool _rebuild_anyway = false;       // ... even with front-buffer drawing as it was built (set_front_test)
   // set_front_test: fpvDROID's way (true) or kepyur's (false)
   std::atomic<bool> _fb_timestamps{true}, _fb_swap0{true}, _fb_fence{true}, _fb_band{true};
+  std::atomic<bool> _fb_preserve{false}, _fb_config{false};  // neither's way: off unless asked for
   std::atomic<float> _display_hz{0};  // set_display_hz (0: not said)
   Clock::time_point _quiet_until{};
   Clock::time_point _hold_until{};

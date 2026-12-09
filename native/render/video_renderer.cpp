@@ -278,7 +278,8 @@ void VideoRenderer::paint(unsigned target, int view_w, int view_h, const ViewOpt
   glUseProgram(_prog);
   glActiveTexture(GL_TEXTURE0);
   glBindVertexArray(_vao);
-  glEnable(GL_BLEND);
+  // (a band is of the picture alone: draw_band. Its alpha is 1, so blending changes no pixel, but it reads them.)
+  if (!part || card || _band_blend) glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glEnable(GL_SCISSOR_TEST);
   // in the preview: the picture as the screen would show it at its own size, one of it
