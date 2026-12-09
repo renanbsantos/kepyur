@@ -104,6 +104,7 @@ open class MainActivity : Activity() {
         Native.init(getExternalFilesDir(null)!!.absolutePath + "/kepyur.log")
         Native.setComb(prefs.comb)  // the native Radio lives for the whole process
         Native.setStrips(prefs.strips)
+        Native.setSmoothLines(prefs.smoothLines)
         Native.setDiversity(diversityMode())
         Native.log("start, mode=$mode, ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}")
         buildUi()
@@ -138,6 +139,9 @@ open class MainActivity : Activity() {
      *  --ez front false|true              the picture through the compositor's queue, or the front buffer (default)
      *  --ez strips false|true             on the front buffer or a Quest layer: each field or frame whole, or in strips (until the
      *                                     setting, Video > Low latency, is next changed or the app restarted)
+     *  --ez smooth false|true             analog smooth lines (until the setting is next changed or the app restarted)
+     *  --ez conceal false|true            analog: show the pictures torn by a hole in the stream (false), or hide them (default)
+     *  --ez fastcores false|true          the radio's threads left to the OS, or kept off the slow cores (default), from the next open
      *  (gain 999: each system's own way again, the default; < 0: the chip's AGC) */
     private fun debugExtras(i: Intent) {
         if (i.hasExtra("front")) {
@@ -148,6 +152,18 @@ open class MainActivity : Activity() {
         if (i.hasExtra("strips")) {
             Native.setStrips(i.getBooleanExtra("strips", true))
             Native.log("debug: strips ${i.getBooleanExtra("strips", true)}")
+        }
+        if (i.hasExtra("smooth")) {
+            Native.setSmoothLines(i.getBooleanExtra("smooth", true))
+            Native.log("debug: smooth lines ${i.getBooleanExtra("smooth", true)}")
+        }
+        if (i.hasExtra("conceal")) {
+            Native.setConceal(i.getBooleanExtra("conceal", true))
+            Native.log("debug: conceal ${i.getBooleanExtra("conceal", true)}")
+        }
+        if (i.hasExtra("fastcores")) {
+            Native.setFastCores(i.getBooleanExtra("fastcores", true))
+            Native.log("debug: fast cores ${i.getBooleanExtra("fastcores", true)} (from the next open)")
         }
         if (i.hasExtra("pin")) {
             Native.setPin(i.getIntExtra("pin", -1))
@@ -643,6 +659,7 @@ open class MainActivity : Activity() {
             "comb" -> { Native.setComb(prefs.comb); Native.log("settings: comb ${prefs.comb}") }
             "diversity" -> { Native.setDiversity(diversityMode()); Native.log("settings: diversity ${prefs.diversity}") }
             "strips" -> { Native.setStrips(prefs.strips); Native.log("settings: strips ${prefs.strips}") }  // (from the next field or frame)
+            "smooth_lines" -> { Native.setSmoothLines(prefs.smoothLines); Native.log("settings: smooth lines ${prefs.smoothLines}") }  // (within a line)
         }
         // the decoder is rebuilt by a new watch; the readout follows prefs on the next poll
         // (watchingHz outlives the watch: only a watch in the last status is rebuilt)

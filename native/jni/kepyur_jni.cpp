@@ -289,6 +289,18 @@ JNIEXPORT void JNICALL Java_com_kepyur_app_Native_setComb(JNIEnv *, jclass, jboo
   if (g_radio) g_radio->set_comb(on);
 }
 
+JNIEXPORT void JNICALL Java_com_kepyur_app_Native_setSmoothLines(JNIEnv *, jclass, jboolean on) {
+  if (g_radio) g_radio->set_smooth_lines(on);
+}
+
+JNIEXPORT void JNICALL Java_com_kepyur_app_Native_setConceal(JNIEnv *, jclass, jboolean on) {
+  if (g_radio) g_radio->set_conceal(on);
+}
+
+JNIEXPORT void JNICALL Java_com_kepyur_app_Native_setFastCores(JNIEnv *, jclass, jboolean on) {
+  if (g_radio) g_radio->set_fast_cores(on);
+}
+
 JNIEXPORT void JNICALL Java_com_kepyur_app_Native_setDiversity(JNIEnv *, jclass, jint mode) {  // Native.DIV_*
   if (g_radio) g_radio->set_diversity(mode == 2 ? kp::Diversity::Best : mode == 1 ? kp::Diversity::Combine : kp::Diversity::One);
 }

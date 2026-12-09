@@ -40,6 +40,13 @@ object Native {
     @JvmStatic external fun setGain(db: Double)
     /** Analog: NTSC chroma comb (fewer rainbows on OSD text, ~60 % more decode CPU), from the next watch on. */
     @JvmStatic external fun setComb(on: Boolean)
+    /** Analog: smooth lines (each field's lines in place, the ones between interpolated along edges): no shimmer,
+     *  no stair steps, no added delay. At once. */
+    @JvmStatic external fun setSmoothLines(on: Boolean)
+    /** Analog: the pictures torn by a hole in the stream are not shown (on by default; debug). At once. */
+    @JvmStatic external fun setConceal(on: Boolean)
+    /** The radio's processing threads kept off the slowest cores (on by default; debug). From the next open. */
+    @JvmStatic external fun setFastCores(on: Boolean)
     /** The adapter's two antennas, from the next watch on. DIV_COMBINE: both combined (through fades, more CPU).
      *  DIV_BEST: the better one at a time (about one antenna's CPU; the status says which: "ant_active").
      *  DIV_ONE: antenna A (debug). */

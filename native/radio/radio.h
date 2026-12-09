@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "combine.h"
+#include "frame_gate.h"
 #include "rules.h"
 #include "spectrum.h"
 #include "video.h"
@@ -86,6 +87,15 @@ public:
   // lines at a time, PictureOpts::strips; HDZero kHdzStripRows picture rows), from the next field or frame on.
   // For a sink that puts a strip on the screen at once: through a queue that shows every picture in turn it only costs.
   void set_strips(bool on) { _strips = on; }
+  // Analog: smooth lines (PictureOpts::smooth_lines: each field's lines in their own place, the lines between
+  // interpolated along edges, so the picture does not shimmer up and down and diagonals have no stair steps). No
+  // added delay. Takes effect within a line. On by default, as fpvDROID has it.
+  void set_smooth_lines(bool on) { _smooth = on; }
+  // Analog: the two pictures torn by a hole in the stream are not shown (FrameGate); off: every picture is.
+  void set_conceal(bool on) { _gate.set_enabled(on); }
+  // The DSP and decode threads (and HDZero's, but its front end, which has a core of its own) kept off the
+  // slowest cores (cores.h fast_cores), from the next time each thread starts. On by default.
+  void set_fast_cores(bool on) { _fast_cores = on; }
   // HDZero: how many picture rows a strip has, from the next frame on. kHdzStripRows unless said: 80 lines, 1.9 ms
   // of picture, 9 strips a frame.
   static constexpr int kHdzStripRows = 10;
@@ -235,10 +245,20 @@ private:
   // The system whose frames go to the sink (a Kind), -1 while nothing is watched: a frame still on its way
   // through the pipeline of the watch before is not shown as this one's.
   std::atomic<int> _live{-1};
+  std::atomic<bool> _smooth{true};      // set_smooth_lines
+  std::atomic<bool> _fast_cores{true};  // set_fast_cores
+  // the calling thread off the slow cores where set_fast_cores says so; logs what it did
+  void off_slow_cores(const char *what);
+  // Analog pictures on their way to the sink; the ones torn by a hole in the stream stop here.
+  FrameGate _gate{[this](const Frame &f) {
+    if (_live == static_cast<int>(Kind::Analog)) _frames(f);
+  }};
 
   // DSP-thread state
   uint64_t _epoch_seen = ~0ull;
   uint32_t _gen_seen = ~0u;  // the stream the watch last had a bank of (~0: none, a reopen sets it so)
+  uint32_t _an_gen = ~0u;    // analog watch: the stream and seq of its last bank, to tell a hole (FrameGate)
+  uint64_t _an_seq = 0;
   GainControl _agc;          // HDZero's gain follower (here: tune() reads it)
   // scan
   std::vector<ScanStep> _plan;
@@ -288,6 +308,7 @@ private:
     std::vector<float> d;
     float usb_q_ms, demod_ms;      // its bank's wait for the DSP thread, its time there
     Clock::time_point t_done;      // when the DSP thread queued it
+    bool gap = false;              // samples were lost before this block (a restart, a lost bank)
   };
   // latency (see note_display): the block being decoded (decode thread), sums over this second's frames
   // (decode thread), the last second's means (under _m): usb_q, demod, decode_q, decode, field

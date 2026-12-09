@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "cores.h"
 #include "log.h"
 #include "receiver.h"
 #include "stream88xx.h"
@@ -34,6 +35,21 @@ void boost_thread(const char *what, int nice) {
   const int tid = static_cast<int>(gettid());
   const int rc = setpriority(PRIO_PROCESS, tid, nice);
   KP_LOGI("radio: %s thread %d nice %d: %s", what, tid, nice, rc == 0 ? "ok" : "refused");
+}
+
+// Left to itself Android now and then runs a thread that is busy half the time on a little core (a third of a big
+// one's speed), and the decode queue then overflows in bursts (fpvDROID measured the decode thread there 7 % of
+// its time on a Pixel 8 Pro). So the processing threads go on the faster kinds of core.
+void Radio::off_slow_cores(const char *what) {
+  if (!_fast_cores) {
+    KP_LOGI("radio: %s thread left to the OS (fast cores off)", what);
+    return;
+  }
+  static const std::vector<int> cores = fast_cores();
+  if (cores.empty()) return;
+  std::string list;
+  for (int c : cores) list += (list.empty() ? "" : ",") + std::to_string(c);
+  KP_LOGI("radio: %s thread on cores %s: %s", what, list.c_str(), keep_on_cores(cores) ? "ok" : "refused");
 }
 
 namespace {
@@ -118,6 +134,7 @@ void Radio::open(int fd) {
   _banks = 0;
   _dropped = 0;
   _ddropped = 0;
+  _gate.reset_hidden();
   for (auto &g : _usb_gaps) g = 0;
   _stop = false;
   _rx = std::move(rx);
@@ -334,6 +351,7 @@ uint64_t Radio::drops() const {
 
 void Radio::dsp_loop() {
   boost_thread("dsp");
+  off_slow_cores("dsp");
   Bank b;
   _load_t0_ms = now_ms();
   double cpu_t0 = thread_cpu_s();

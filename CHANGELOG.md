@@ -8,6 +8,15 @@
   frames the adapter is retuned so its centre notch falls outside the signal. A scan finds narrow-band VTXs too.
   The decoder work is [Play RX](https://github.com/scerstt/PlayRX)'s (0.9.3.47), brought into kepyur; not yet
   tried on a phone.
+- **A smoother analog picture.** Settings → Video → Smooth lines (on by default) puts each field's lines in their
+  own place and fills the lines between along edges, so the picture no longer shimmers up and down and diagonals
+  have no stair steps; no added delay. The decoder already had it (from Play RX); the app now turns it on.
+- **Torn analog pictures are not shown.** After a hole in the stream (a restart, a lost bank) the picture the decoder
+  is in and the next are torn: the screen keeps the last whole one instead, at most twice a second
+  ("torn_hidden" in the status). fpvDROID's FrameGate.
+- **The radio's threads stay off the slow cores.** The DSP and decode threads (HDZero's too, but its front end, which
+  is pinned to the fastest core) run on all but the slowest kind of core, so Android no longer puts them on a
+  little core now and then and drops blocks. fpvDROID's keep_off_slow_cores.
 
 ## v0.0.2 — 2026-12-05
 

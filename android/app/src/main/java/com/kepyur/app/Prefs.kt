@@ -15,6 +15,10 @@ class Prefs(ctx: Context) {
     var comb: Boolean
         get() = p.getBoolean("comb", false)
         set(v) = p.edit().putBoolean("comb", v).apply()
+    /** Analog: smooth lines (a steady picture with clean diagonals; no added delay) */
+    var smoothLines: Boolean
+        get() = p.getBoolean("smooth_lines", true)
+        set(v) = p.edit().putBoolean("smooth_lines", v).apply()
     /** Low latency: the picture in strips as it is decoded, where the phone draws straight to the screen */
     var strips: Boolean
         get() = p.getBoolean("strips", true)

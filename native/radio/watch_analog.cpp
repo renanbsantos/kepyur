@@ -118,9 +118,11 @@ void Radio::watch_analog(Bank &b) {
   }
   // ignore banks from before the retune (or the rate change of a fallback)
   if (std::fabs(b.centre_hz + b.shift_hz - req) > 1e3 || b.fs != wsdr::Receiver::rate_of(req_rate)) return;
-  if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
+  const bool fresh = !_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift;
+  if (fresh) {
     _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, [this](const Frame &f) { on_frame(f); }, DecoderOpts{},
-                                     PictureOpts{.comb = _watch_comb.load(), .strips = _strips.load()});
+                                     PictureOpts{.comb = _watch_comb.load(), .smooth_lines = _smooth.load(),
+                                                 .strips = _strips.load()});
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
     bool two, asked, best;
@@ -143,6 +145,10 @@ void Radio::watch_analog(Bank &b) {
     if (watch_fault(req)) return;
   }
   _gen_seen = b.gen;
+  // A hole before this bank (a restart, or banks lost in the adapter, the receiver or the bank queue: the seq
+  // steps over them), for FrameGate. A new decoder has nothing torn to hide.
+  bool gap = !fresh && (b.gen != _an_gen || b.seq != _an_seq + 1);
+  _an_gen = b.gen, _an_seq = b.seq;
   unpack(b, _iq, _combiner ? &_iq_b : nullptr);
   // Debug recording: the watched IQ as int16 (LA value << 4, as wsdr_probe writes .cs16), whole banks, each
   // antenna as it came (B not delayed: kp_replay --b lines it up itself).
@@ -176,19 +182,25 @@ void Radio::watch_analog(Bank &b) {
   {
     std::lock_guard<std::mutex> l(_dqm);
     if (_dq.size() >= 128) {  // ~26 ms behind: drop the oldest (the decoder re-phases)
+      // Not a hole for FrameGate: a decoder that falls behind loses blocks many times a second, and hiding a
+      // picture for each would freeze it. A stream hole the lost block carried moves on to the next one.
+      const bool lost_gap = _dq.front().gap;
       _dpool.push_back(std::move(_dq.front().d));
       _dq.pop_front();
+      if (_dq.empty()) gap |= lost_gap;
+      else _dq.front().gap |= lost_gap;
       _ddropped++;
     }
     const auto t_done = Clock::now();
     _dq.push_back(DBlock{_fe, std::move(d), std::chrono::duration<float, std::milli>(t_in - b.t).count(),
-                         std::chrono::duration<float, std::milli>(t_done - t_in).count(), t_done});
+                         std::chrono::duration<float, std::milli>(t_done - t_in).count(), t_done, gap});
   }
   _dqcv.notify_one();
 }
 
 void Radio::decode_analog_loop() {
   boost_thread("decode");
+  off_slow_cores("decode");
   std::shared_ptr<FrontEnd> cur;
   double busy = 0, cpu_t0 = thread_cpu_s();
   int64_t t0 = now_ms();
@@ -208,11 +220,13 @@ void Radio::decode_analog_loop() {
       _fps_t0_ms = now_ms();
       for (auto &s : _lat_sum) s = 0;
       _lat_n = 0;
+      _gate.clear();
     }
     _lat_blk[0] = blk.usb_q_ms, _lat_blk[1] = blk.demod_ms;
     _lat_blk[2] = std::chrono::duration<float, std::milli>(ta - blk.t_done).count();
     _lat_t = ta;
-    cur->set_picture({.comb = _watch_comb.load(), .strips = _strips.load()});
+    cur->set_picture({.comb = _watch_comb.load(), .smooth_lines = _smooth.load(), .strips = _strips.load()});
+    if (blk.gap) _gate.gap(now_ms());  // the picture this block is in is torn, and the next while the decoder re-phases
     cur->decode(blk.d);
     busy += std::chrono::duration<double>(Clock::now() - ta).count();
     {
@@ -252,7 +266,7 @@ void Radio::on_frame(const Frame &f) {
   const bool strip = f.y1 - f.y0 < f.height;
   _lat_sum[4] += (strip ? (f.y1 - f.y0) / 4.0 : f.std->field_lines + 0.5 - f.std->window.first_line - f.std->window.lines / 2.0) * f.std->T_us / 1e3;
   _lat_n++;
-  if (_live == static_cast<int>(Kind::Analog)) _frames(f);
+  _gate.frame(f);  // to _frames, while analog is live and the picture is not torn
 }
 
 void Radio::scan_analog(Bank &b) {
@@ -328,7 +342,7 @@ void Radio::tick_analog() {
 void Radio::log_status_analog() {
   KP_LOGI("status: watch %.1f MHz, antennas %d (a %.0f b %.0f dB), cpu demod %.0f%% decode %.0f%%, dropped usb "
           "%llu decode %llu, restarts %llu, late banks %llu, missing packets %llu, "
-          "reopens %llu, gain retries %u, %s %s%s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, holds %llu, fields "
+          "reopens %llu, gain retries %u, %s %s%s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, torn hidden %llu, holds %llu, fields "
           "coasted %llu, sync snr %.0f, filter %.0f MHz (%llu changes), cpu time: demod %.0f%% "
           "decode %.0f%%, usb gaps 2/5/8 ms: %llu/%llu/%llu, latency usb queue %.1f demod %.1f decode queue %.1f "
           "decode %.1f field %.1f display %.1f screen %.1f = %.1f ms", _watch_hz / 1e6, _ants.load(), _ant_snr[0],
@@ -338,7 +352,7 @@ void Radio::log_status_analog() {
           (unsigned long long)(_rx ? _rx->status().missing_packets : 0),
           (unsigned long long)_reopens.load(), _rx ? _rx->status().gain_retries : 0u, _vstats.std_name, _vstats.colour ? "colour" : "grey", _vstats.holding ? " held" : "", _vstats.lock_recent, _fps,
           (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
-          (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.holds,
+          (unsigned long long)_vstats.rephases, (unsigned long long)_gate.hidden(), (unsigned long long)_vstats.holds,
           (unsigned long long)_vstats.fields_coasted, _vstats.sync_snr, _vstats.filter_mhz,
           (unsigned long long)_vstats.filter_changes, _cpu * 100, _dcpu * 100,
           (unsigned long long)_usb_gaps[0].load(), (unsigned long long)_usb_gaps[1].load(),
@@ -375,7 +389,7 @@ void Radio::status_analog(std::ostream &o) {
     << ",\"holding\":" << (_vstats.holding ? "true" : "false") << ",\"filter_mhz\":" << _vstats.filter_mhz
     << ",\"lock\":" << _vstats.lock_recent << ",\"std\":\"" << _vstats.std_name << "\",\"fps\":" << _fps
     << ",\"acquisitions\":" << _vstats.acquisitions << ",\"losses\":" << _vstats.losses
-    << ",\"rephases\":" << _vstats.rephases << ",\"colour\":" << (_vstats.colour ? "true" : "false") << "}";
+    << ",\"rephases\":" << _vstats.rephases << ",\"torn_hidden\":" << _gate.hidden() << ",\"colour\":" << (_vstats.colour ? "true" : "false") << "}";
 }
 
 }  // namespace kp

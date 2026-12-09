@@ -309,6 +309,7 @@ void Radio::recycle(FBlock &f) {
 // halves of a block come out the same length.
 void Radio::resample_b_loop() {
   boost_thread("dsp b");
+  off_slow_cores("hdz dsp b");
   std::unique_ptr<hdz::Resampler> rs;
   hdz::AntennaPrep prep;
   uint64_t watch = 0;
@@ -498,6 +499,7 @@ void Radio::frontend_loop() {
 
 void Radio::equalize_loop() {
   boost_thread("equalizer");
+  off_slow_cores("hdz equalizer");
   double busy = 0;
   uint64_t link_packets = 0;  // of the front end whose data link _osd holds
   const void *link_fe = nullptr;
@@ -581,6 +583,7 @@ void Radio::on_cells(const uint8_t *cells, size_t n, int row0, int row1) {
 
 void Radio::decode_hdz_loop() {
   boost_thread("decode");
+  off_slow_cores("hdz decode");
   std::vector<uint8_t> rgbx(size_t(hdz::W) * hdz::H * 4);
   // Two threads decode each frame: this one and a helper each take the next picture row not yet taken, so the
   // split follows whichever core is faster at the moment and a helper that wakes late costs nothing (whole frames
@@ -596,6 +599,7 @@ void Radio::decode_hdz_loop() {
   };
   std::thread helper([&] {
     boost_thread("decode helper");
+    off_slow_cores("hdz decode helper");
     std::unique_lock<std::mutex> l(hm);
     for (;;) {
       hcv.wait(l, [&] { return job || quit; });

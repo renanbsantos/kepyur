@@ -137,6 +137,8 @@ class SettingsScreen(ctx: Context, private val prefs: Prefs, version: String, pr
             toggle("Low latency", prefs.strips, "strips") { prefs.strips = it }))
         rowLine(row("Colour filter", cpu(), "Fewer rainbow fringes on fine detail and OSD text. Uses more CPU.",
             toggle("Colour filter", prefs.comb, "comb") { prefs.comb = it }))
+        rowLine(row("Smooth lines", null, "Analog: a steady picture with clean diagonals instead of stair steps and a shimmer up and down. No added delay.",
+            toggle("Smooth lines", prefs.smoothLines, "smooth_lines") { prefs.smoothLines = it }))
         val modes = listOf("combine", "best")
         val seg = Segmented(context, listOf("Combine", "Best"), modes.indexOf(prefs.diversity).coerceAtLeast(0), 42f) {
             prefs.diversity = modes[it]; onChanged("diversity")
