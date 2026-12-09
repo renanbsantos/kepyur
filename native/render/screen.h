@@ -160,6 +160,8 @@ public:
     else if (k == "KP_FB_FENCE") _fb_fence = on;
     else if (k == "KP_FB_BAND") _fb_band = on;
     else if (k == "KP_FB_BLEND") _gl.set_band_blend(on);
+    else if (k == "KP_FB_CLEAR") _gl.set_band_clear(on);
+    else if (k == "KP_FB_DISCARD") _gl.set_discard(on);
     else if (k == "KP_FB_PRESERVE") _fb_preserve = on;
     else if (k == "KP_FB_CONFIG") _fb_config = on;
     else return false;

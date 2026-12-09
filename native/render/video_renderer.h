@@ -88,8 +88,17 @@ public:
   // pixels, without reading what is under them. Any thread.
   void set_band_blend(bool on) { _band_blend = on; }
   bool band_blend() const { return _band_blend; }
+  // Debug (KP_FB_CLEAR=1): draw_band() clears its band (black) before drawing the picture over it, so that all of it
+  // is written, the bars beside the picture too. Any thread.
+  void set_band_clear(bool on) { _band_clear = on; }
+  bool band_clear() const { return _band_clear; }
+  // Debug (KP_FB_DISCARD=0): the picture's program without its discard (the same pixels: make_program). Any
+  // thread; the program is made again at the next draw.
+  void set_discard(bool on) { _want_discard = on; }
+  bool discard() const { return _want_discard; }
 
 private:
+  bool make_program(bool discard);
   void ensure_card(float aspect, const std::string &label);
   void quad(unsigned tex, int tex_w, int tex_h, float gain, float alpha, bool bicubic);
   // draw() and draw_band(): the scene, the whole viewport (cleared first) or only what shows the picture's rows
@@ -111,6 +120,9 @@ private:
   std::string _card_label;  // what the card made says
   bool _have = false;
   std::atomic<bool> _band_blend{true};  // set_band_blend
+  std::atomic<bool> _band_clear{false};  // set_band_clear
+  std::atomic<bool> _want_discard{true};  // set_discard
+  bool _prog_discard = true;              // what _prog was made with
   // uniform locations
   int _u_rect = -1, _u_size = -1, _u_gain = -1, _u_alpha = -1, _u_bicubic = -1, _u_clip = -1, _u_radius = -1;
 };

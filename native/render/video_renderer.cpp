@@ -84,7 +84,9 @@ float inside() {
 }
 void main() {
   float a = inside();
+#ifdef KP_DISCARD
   if (a <= 0.0) discard;
+#endif
   vec3 c = u_bicubic != 0 ? bicubic(v_uv) : texture(u_tex, v_uv).rgb;
   o_col = vec4(c * (u_gain * a), u_alpha * a);
 }
@@ -142,9 +144,16 @@ Rect lerp(const Rect &a, const Rect &b, float t) {
 
 }  // namespace
 
-bool VideoRenderer::init() {
-  _prog = link(kQuadVs, kVideoFs);
-  if (!_prog) return false;
+// The picture's program, with the discard outside round corners (KP_FB_DISCARD) or without: premultiplied, with
+// blending on, what is outside them is (0, 0, 0, 0) and leaves what is there as it was, the same as discarding it.
+bool VideoRenderer::make_program(bool discard) {
+  std::string fs = kVideoFs;
+  if (discard) fs.insert(fs.find('\n') + 1, "#define KP_DISCARD 1\n");
+  const GLuint p = link(kQuadVs, fs.c_str());
+  if (!p) return false;
+  if (_prog) glDeleteProgram(_prog);
+  _prog = p;
+  _prog_discard = discard;
   _u_rect = glGetUniformLocation(_prog, "u_rect");
   _u_size = glGetUniformLocation(_prog, "u_size");
   _u_gain = glGetUniformLocation(_prog, "u_gain");
@@ -152,6 +161,13 @@ bool VideoRenderer::init() {
   _u_bicubic = glGetUniformLocation(_prog, "u_bicubic");
   _u_clip = glGetUniformLocation(_prog, "u_clip");
   _u_radius = glGetUniformLocation(_prog, "u_radius");
+  KP_LOGI("render: picture program %s discard", discard ? "with" : "without");
+  return true;
+}
+
+bool VideoRenderer::init() {
+  _prog = 0;
+  if (!make_program(_want_discard)) return false;
   static const float quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
   glGenVertexArrays(1, &_vao);
   glBindVertexArray(_vao);
@@ -263,6 +279,7 @@ void VideoRenderer::paint(unsigned target, int view_w, int view_h, const ViewOpt
     glClear(GL_COLOR_BUFFER_BIT);
   }
   if (!_prog) return;
+  if (_want_discard != _prog_discard) make_program(_want_discard);  // (set_discard)
   // how much of the picture, and of the card in its place
   const float g = _have ? std::clamp(s.gain, 0.f, 1.f) : 0.f;
   if (g < 1) ensure_card(o.aspect, s.label);
@@ -309,6 +326,10 @@ void VideoRenderer::paint(unsigned target, int view_w, int view_h, const ViewOpt
     if (sx1 <= sx0 || sy1 <= sy0 || r.w <= 0 || r.h <= 0) continue;
     glScissor(static_cast<GLint>(sx0), static_cast<GLint>(sy0), static_cast<GLsizei>(sx1 - sx0),
               static_cast<GLsizei>(sy1 - sy0));
+    if (part && _band_clear) {  // (set_band_clear) the whole band written, the bars beside the picture too
+      glClearColor(0, 0, 0, 1);
+      glClear(GL_COLOR_BUFFER_BIT);
+    }
     glUniform4f(_u_clip, win.x, vh - win.y - win.h, win.x + win.w, vh - win.y);
     glUniform1f(_u_radius, std::min(s.preview.radius * t, 0.5f * std::min(win.w, win.h)));
     const float rect[4] = {2 * r.x / vw - 1, 1 - 2 * r.y / vh, 2 * (r.x + r.w) / vw - 1, 1 - 2 * (r.y + r.h) / vh};
