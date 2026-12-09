@@ -1,0 +1,54 @@
+# Build the phone debug APK on every push to a branch other than main, and attach it to the run as an artifact
+# (Actions > the run > Artifacts). Publishes no release: main's rolling pre-release is android.yml's.
+name: branch-apk
+
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # devourer only: its own submodules are vendor driver trees the build does not use
+      - name: Submodules
+        run: |
+          git submodule update --init third_party/libusb third_party/wifi-sdr
+          git -C third_party/wifi-sdr submodule update --init external/devourer
+
+      - uses: cachix/install-nix-action@v32
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
+        with:
+          use-flakehub: false
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.kts', 'android/gradle.properties') }}
+          restore-keys: gradle-
+
+      - name: Build
+        run: nix-shell --run "cd android && gradle --no-daemon -q assemblePhoneDebug"
+
+      - name: Name the APK
+        run: |
+          short=$(git rev-parse --short HEAD)
+          cp android/app/build/outputs/apk/phone/debug/app-phone-debug.apk "kepyur-${GITHUB_REF_NAME//\//-}-${short}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kepyur-${{ github.ref_name }}-apk
+          path: kepyur-*.apk
+          if-no-files-found: error
