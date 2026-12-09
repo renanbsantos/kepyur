@@ -54,8 +54,13 @@ android {
         debug {
             // the DSP must run optimised even in debug builds
             externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
+            // installs beside the release (its own settings and log), named apart in the launcher
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+            manifestPlaceholders["appLabel"] = "fpvDROID test"
         }
         release {
+            manifestPlaceholders["appLabel"] = "fpvDROID"
             isMinifyEnabled = false
             // the project's release key, which CI signs every published APK with, so that each one installs over the
             // last (docs/development.md: Releases); without FPVDROID_KEYSTORE, the local debug key

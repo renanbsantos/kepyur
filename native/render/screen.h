@@ -10,6 +10,7 @@
 // it gives any (display_timing.h).
 #pragma once
 #include <EGL/egl.h>
+#include <GLES3/gl3.h>
 #include <android/native_window.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -138,6 +139,26 @@ public:
     std::lock_guard<std::mutex> l(_m);
     _front_allowed = on;
     front_changed();
+  }
+  // Debug, front-buffer drawing (a Galaxy Tab S9+ showed static over the picture with it: issue #65). Each is how
+  // fpvDROID does it (on) or how kepyur does it (off), kepyur's front buffer being clean on that tablet:
+  //   KP_FB_TIMESTAMPS  the surface's frame timestamps (EGL_TIMESTAMPS_ANDROID) turned on before it goes single-buffered
+  //   KP_FB_SWAP0       eglSwapInterval(0) on the surface (kepyur leaves the default, 1)
+  //   KP_FB_FENCE       a strip waited for with a fence (kepyur: glFinish)
+  //   KP_FB_BAND        a strip drawn over its own band only (kepyur: the whole screen, scissored to the band)
+  // The first two take effect with EGL started again on the window, which this does at once.
+  bool set_front_test(const std::string &k, bool on) {
+    std::lock_guard<std::mutex> l(_m);
+    if (k == "KP_FB_TIMESTAMPS") _fb_timestamps = on;
+    else if (k == "KP_FB_SWAP0") _fb_swap0 = on;
+    else if (k == "KP_FB_FENCE") _fb_fence = on;
+    else if (k == "KP_FB_BAND") _fb_band = on;
+    else return false;
+    if (k == "KP_FB_TIMESTAMPS" || k == "KP_FB_SWAP0") {
+      _rebuild = _rebuild_anyway = true;
+      _cv.notify_one();
+    }
+    return true;
   }
 
   // The display's refresh rate as the app sees it (its Display's mode), each time that changes. The readout takes
@@ -413,8 +434,12 @@ private:
     }
     // Never wait for the display's refresh: a frame is drawn when it is decoded and the compositor shows the
     // newest one. Waiting would add up to a refresh period of delay and stall this thread behind it.
-    eglSwapInterval(_dpy, 0);
-    _timing.attach(_dpy, _surf);
+    if (!_front_built || _fb_swap0) eglSwapInterval(_dpy, 0);
+    if (!_front_built || _fb_timestamps) _timing.attach(_dpy, _surf);
+    KP_LOGI("screen: surface for %s: swap interval %s, frame timestamps %s, strips waited for by %s, drawn %s",
+            _front_built ? "front-buffer drawing" : "the compositor", !_front_built || _fb_swap0 ? "0" : "left at 1",
+            !_front_built || _fb_timestamps ? "on" : "off", _fb_fence.load() ? "fence" : "glFinish",
+            _fb_band.load() ? "over their band" : "whole");
     _lat.forget();
     if (!_gl_ready) {
       _gl_ready = _gl.init();
@@ -449,11 +474,12 @@ private:
   // only the part of the screen that shows the picture's new rows, where nothing else has changed (not `all`).
   void present(const Taken &in, const ViewOpts &view, const Scene &scene, EGLint sw, EGLint sh, bool all) {
     const bool front = _front.on();
-    const bool band = front && in.got && !all && _gl.draw_band(0, sw, sh, view, scene, in.lo, in.hi);
+    const bool band = _fb_band && front && in.got && !all && _gl.draw_band(0, sw, sh, view, scene, in.lo, in.hi);
     if (!band) _gl.draw(0, sw, sh, view, scene);
     LatencyMeter::Present p{.top_t = in.top_t, .bottom_t = in.bottom_t, .posted = in.posted_t};
     if (front) {
-      FrontBuffer::wait_drawn(20);  // then it is in the buffer the display shows
+      if (_fb_fence) FrontBuffer::wait_drawn(20);  // then it is in the buffer the display shows
+      else glFinish();
       p.t = now_s();
     } else if (in.got) {
       p.id = _timing.next_frame_id();
@@ -525,7 +551,8 @@ private:
         }
         if (_rebuild) {  // front-buffer drawing switched (set_strips, allow_front_buffer)
           _rebuild = false;
-          if (front_asked() != _front_built) {  // and not switched back since
+          if (front_asked() != _front_built || _rebuild_anyway) {  // and not switched back since (or a KP_FB_ test)
+            _rebuild_anyway = false;
             l.unlock();
             restart_egl(true);
             l.lock();
@@ -618,6 +645,9 @@ private:
   // says no). Written by the render thread alone (egl_up), which reads them without the lock.
   bool _front_built = false, _front_possible = true;
   bool _rebuild = false;              // EGL to be started again (front_changed)
+  bool _rebuild_anyway = false;       // ... even with front-buffer drawing as it was built (set_front_test)
+  // set_front_test: fpvDROID's way (true) or kepyur's (false)
+  std::atomic<bool> _fb_timestamps{true}, _fb_swap0{true}, _fb_fence{true}, _fb_band{true};
   std::atomic<float> _display_hz{0};  // set_display_hz (0: not said)
   Clock::time_point _quiet_until{};
   Clock::time_point _hold_until{};

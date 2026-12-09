@@ -368,6 +368,8 @@ JNIEXPORT void JNICALL Java_com_fpvdroid_app_Native_setDebugEnv(JNIEnv *env, jcl
     if (g_radio) g_radio->set_blind_spot_repair_debug(on);  // (blind_spot_repair.h)
   } else if (k == "KP_FRONT_BUFFER") {  // "0": no front-buffer drawing with Vsync off (Screen::allow_front_buffer)
     if (g_screen) g_screen->allow_front_buffer(on);
+  } else if (k.rfind("KP_FB_", 0) == 0) {  // front-buffer drawing, fpvDROID's way or kepyur's (Screen::set_front_test)
+    if (g_screen) g_screen->set_front_test(k, on);
   } else if (k == "KP_PRESENT_ALIGN") {  // how strips go up (Screen::set_present_align, set_present_margin_us)
     if (g_screen) g_screen->set_present_align(on);
   } else if (k == "KP_PRESENT_MARGIN_US") {
