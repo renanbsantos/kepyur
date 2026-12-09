@@ -39,6 +39,12 @@ jobs:
           key: gradle-${{ hashFiles('android/**/*.kts', 'android/gradle.properties') }}
           restore-keys: gradle-
 
+      # one debug key from run to run, so that each test APK installs over the last (adb install -r)
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Build
         run: nix-shell --run "scripts/build-android.sh debug"
 
