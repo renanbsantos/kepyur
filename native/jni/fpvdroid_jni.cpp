@@ -372,6 +372,8 @@ JNIEXPORT void JNICALL Java_com_fpvdroid_app_Native_setDebugEnv(JNIEnv *env, jcl
     hdz::g_take_faded = on;
   } else if (k == "KP_HDZ_CUT") {  // HDZero: frames cut short given (frontend.h g_give_cut), at once
     hdz::g_give_cut = on;
+  } else if (k == "KP_HDZ_LEARN") {  // HDZero: where pictures begin learned (mode.h g_learn_from), from the next frame
+    hdz::g_learn_from = on;
   } else if (k.rfind("KP_FB_", 0) == 0) {  // front-buffer drawing, fpvDROID's way or kepyur's (Screen::set_front_test)
     if (g_screen) g_screen->set_front_test(k, on);
   } else if (k == "KP_PRESENT_ALIGN") {  // how strips go up (Screen::set_present_align, set_present_margin_us)

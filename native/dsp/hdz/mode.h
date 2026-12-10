@@ -51,6 +51,7 @@
 // every picture, and their frames end as the others do. Not run on a real VTX here.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -270,6 +271,10 @@ class VtxMode {
   bool agreed_ = false;
 };
 
+// Debug (KP_HDZ_LEARN, any thread): PictureStart learns where a mode's pictures begin (on, as fpvDROID has it), or
+// keeps the mode's picture_from (off: kepyur takes every picture symbol from its symbol 17 on).
+inline std::atomic<bool> g_learn_from{true};
+
 // Where the frames' pictures begin, as the front end takes their cells, and whether the frame under way's has begun:
 // at its first three symbols in a row over the line (symbol_kind.h) from the mode's picture_from. A mode the symbols
 // after its header tell (ModeReader::tells) has its picture_from measured. One they do not was not measured: its
@@ -306,7 +311,7 @@ class PictureStart {
     const unsigned n = std::min(n_, KEPT);
     std::copy(began_, began_ + n, w);
     std::nth_element(w, w + n / 2, w + n);
-    from_ = std::max(measured_, int(w[n / 2]));
+    from_ = g_learn_from.load(std::memory_order_relaxed) ? std::max(measured_, int(w[n / 2])) : measured_;
   }
 
   static constexpr unsigned KEPT = 15;  // the frames' beginnings the median is taken over

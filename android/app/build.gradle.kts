@@ -56,6 +56,15 @@ android {
             externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
             // installs beside the release (its own settings and log), named apart in the launcher
             applicationIdSuffix = ".test"
+            // CI's test APK: one key from run to run, so that each installs over the last (test-apk.yml)
+            System.getenv("FPVDROID_DEBUG_KEYSTORE")?.let { keystore ->
+                signingConfig = signingConfigs.create("ciDebug") {
+                    storeFile = file(keystore)
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
             versionNameSuffix = "-test"
             manifestPlaceholders["appLabel"] = "fpvDROID test"
         }

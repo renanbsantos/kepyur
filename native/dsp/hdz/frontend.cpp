@@ -898,7 +898,7 @@ void FrontEnd::take_cells(int ph, const float *scale) {
 Status FrontEnd::status() const {
   const double evm = evm_acc_;
   Status st{locked_, offset_hz_ + cfo_ + sp_, drift_ / T * 1e6, evm >= 0 ? 10 * std::log10(evm) : 0.0,
-            frames_, dropped_, frames_held_, {}, ants_, shown_mode_, faded_, cut_};
+            frames_, dropped_, frames_held_, {}, ants_, shown_mode_, faded_, cut_, picture_.from()};
   for (int x = 0; x < ants_; x++) {
     const float sg = signal_[x], n = noise_[x];
     st.ant_snr_db[x] = locked_ && sg > 0 && n > 0 ? 10 * std::log10(sg / n) : 0.0f;

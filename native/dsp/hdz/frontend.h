@@ -29,12 +29,13 @@ struct Status {
   // debug (issue #65's bursts of static): symbols a fade pushed under the line whose cells were taken (or would have
   // been, with KP_HDZ_FADED=0), and frames cut short (KP_HDZ_CUT)
   uint64_t faded = 0, cut = 0;
+  int picture_from = 0;  // the symbol the frames' cells are taken from (PictureStart::from: learned for some modes)
 };
 
 // Debug switches (the app's "env" extra), any thread: cells from a symbol a fade pushed under the line
 // (SymbolKinds::faded_picture: kepyur takes none), and a frame cut short given with the rest of its stream zero
 // (kepyur drops it). Both on, as fpvDROID has them.
-inline std::atomic<bool> g_take_faded{true}, g_give_cut{true};
+inline std::atomic<bool> g_take_faded{true}, g_give_cut{true};  // (and g_learn_from: mode.h)
 
 // Seconds spent per stage (hdz_replay --bench).
 struct Profile {
