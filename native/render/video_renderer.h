@@ -84,8 +84,10 @@ public:
   bool draw_band(unsigned target, int view_w, int view_h, const ViewOpts &view, const Scene &scene, int y0, int y1);
   // What draw() drew is not there any more (a new surface): draw_band() refuses until the next draw().
   void forget_drawn() { _drawn.any = false; }
-  // Debug (KP_FB_BLEND=0): draw_band() with blending off. It draws the picture alone, whose alpha is 1: the same
-  // pixels, without reading what is under them. Any thread.
+  // draw_band() draws with blending off (KP_FB_BLEND=1 turns it on, for a test). It draws the picture alone, whose
+  // alpha is 1: the same pixels, without reading what is under them. With front-buffer drawing that is the buffer
+  // the display shows, and on a Galaxy Tab S9+ (Adreno 740) blending over it laid static over the picture (#65).
+  // Any thread.
   void set_band_blend(bool on) { _band_blend = on; }
   bool band_blend() const { return _band_blend; }
   // Debug (KP_FB_CLEAR=1): draw_band() clears its band (black) before drawing the picture over it, so that all of it
@@ -119,7 +121,7 @@ private:
   int _tex_w = 0, _tex_h = 0, _card_w = 0, _card_h = 0;
   std::string _card_label;  // what the card made says
   bool _have = false;
-  std::atomic<bool> _band_blend{true};  // set_band_blend
+  std::atomic<bool> _band_blend{false};  // set_band_blend
   std::atomic<bool> _band_clear{false};  // set_band_clear
   std::atomic<bool> _want_discard{true};  // set_discard
   bool _prog_discard = true;              // what _prog was made with

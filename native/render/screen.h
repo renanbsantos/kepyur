@@ -147,8 +147,9 @@ public:
   //   KP_FB_SWAP0       eglSwapInterval(0) on the surface (kepyur leaves the default, 1)
   //   KP_FB_FENCE       a strip waited for with a fence (kepyur: glFinish)
   //   KP_FB_BAND        a strip drawn over its own band only (kepyur: the whole screen, scissored to the band)
-  //   KP_FB_BLEND       blending on while a strip is drawn over its band (kepyur draws with none; with the picture
-  //                     alone its alpha is 1, so the pixels are the same either way)
+  //   KP_FB_BLEND       blending on while a strip is drawn over its band (fpvDROID's way until it was found to lay
+  //                     static over the picture on that tablet; off now, as kepyur draws. With the picture alone
+  //                     its alpha is 1, so the pixels are the same either way)
   // and two that are neither's way, off unless asked for:
   //   KP_FB_PRESERVE    EGL_SWAP_BEHAVIOR = EGL_BUFFER_PRESERVED on the surface
   //   KP_FB_CONFIG      the EGL config chosen as kepyur does: the first that can be single-buffered
