@@ -271,8 +271,8 @@ class VtxMode {
   bool agreed_ = false;
 };
 
-// Debug (KP_HDZ_LEARN, any thread): PictureStart learns where a mode's pictures begin (on, as fpvDROID has it), or
-// keeps the mode's picture_from (off: kepyur takes every picture symbol from its symbol 17 on).
+// Debug (KP_HDZ_LEARN, any thread): PictureStart learns where the pictures begin, for the modes it learns that of
+// (on), or keeps their picture_from (off: kepyur takes every picture symbol from its symbol 17 on).
 inline std::atomic<bool> g_learn_from{true};
 
 // Where the frames' pictures begin, as the front end takes their cells, and whether the frame under way's has begun:
@@ -283,13 +283,18 @@ inline std::atomic<bool> g_learn_from{true};
 // transmitter at 8 dB, without it, 960x720p60's 39 symbols of the header's kind after its header, which the
 // transmitter sends as 540p90 crop's are sent, gave a frame here and there whose cells were moved: the noise had taken
 // one of them for a picture symbol.)
+// Not 540p90: its 90 fps header runs on for a varying length (kepyur measured 33 to 36 symbols after its symbol 3),
+// so its pictures begin at no one symbol. MEASURED on a real Nano 90 at 1 m (a Galaxy Tab S9+, issue #65): learned,
+// it settled at 39, and the frames whose picture began a symbol or two before lost those symbols' cells, the rest
+// moved, which showed as bursts of static (cut short: 6 to 12 frames in 5 s); from its picture_from (19), taking the
+// picture symbols as they come as kepyur does, 2 in 5 s and no static.
 class PictureStart {
  public:
   explicit PictureStart(const Mode &m) { mode(m); }
   // The frames go by m from now on: what was learned of another mode goes.
   void mode(const Mode &m) {
     measured_ = from_ = m.picture_from;
-    learn_ = !ModeReader::tells(m), n_ = 0;
+    learn_ = !ModeReader::tells(m) && &m != &k540p90, n_ = 0;
   }
   void frame_begins() { run_ = 0; }  // a frame begins: its picture has not
   // The frame's symbol s (from the mode's picture_from on): over the line or not. A frame begun on schedule (`header`
