@@ -493,19 +493,21 @@ void HdzWatch::Status::json(std::ostream &o) const {
 }
 
 std::string HdzWatch::Status::log() const {
-  char s[512];
+  char s[640];
   const std::string shape = picture() && aspect ? std::string(" ") + aspect : "";  // "locked 1080p30 16:9"
   std::snprintf(s, sizeof s,
                 "antennas %d%s, level %.0f (a %.0f b %.0f), load b %.0f%% front end %.0f%% equalize %.0f%% decode "
                 "%.0f%%, dropped front end %llu equalize %llu decode %llu, re-pins %llu, %s %s%s carrier %.0f Hz clock %.1f "
-                "ppm evm %.1f dB, frames %llu dropped %llu, fps %.0f, link packets %llu bad %llu",
+                "ppm evm %.1f dB, frames %llu dropped %llu cut %llu, faded symbols %llu, fps %.0f, link packets %llu "
+                "bad %llu",
                 antennas == Diversity::Off ? 1 : 2, active < 0 ? "" : active ? " (best: B)" : " (best: A)", level,
                 level_a, level_b, load_b * 100, load_fe * 100, load_eq * 100, load_decode * 100,
                 (unsigned long long)dropped_fe, (unsigned long long)dropped_eq, (unsigned long long)dropped_decode,
                 (unsigned long long)repins, fe.locked ? "locked" : "searching", mode_name(),
                 undecoded ? " (not decoded)" : shape.c_str(),
                 fe.carrier_hz, fe.clock_ppm, fe.evm_db,
-                (unsigned long long)fe.frames, (unsigned long long)fe.dropped, fps, (unsigned long long)link_packets,
+                (unsigned long long)fe.frames, (unsigned long long)fe.dropped, (unsigned long long)fe.cut,
+                (unsigned long long)fe.faded, fps, (unsigned long long)link_packets,
                 (unsigned long long)link_bad);
   return s;
 }

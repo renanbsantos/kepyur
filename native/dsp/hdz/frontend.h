@@ -26,7 +26,15 @@ struct Status {
   float ant_snr_db[2];  // per antenna: channel power over the noise on the empty carriers (0: none yet, or unlocked)
   int ants;             // 1 or 2: how many of ant_snr_db are set
   const Mode *mode = &k720p60;  // the VTX's mode, as its frames settled it (VtxMode; never null)
+  // debug (issue #65's bursts of static): symbols a fade pushed under the line whose cells were taken (or would have
+  // been, with KP_HDZ_FADED=0), and frames cut short (KP_HDZ_CUT)
+  uint64_t faded = 0, cut = 0;
 };
+
+// Debug switches (the app's "env" extra), any thread: cells from a symbol a fade pushed under the line
+// (SymbolKinds::faded_picture: kepyur takes none), and a frame cut short given with the rest of its stream zero
+// (kepyur drops it). Both on, as fpvDROID has them.
+inline std::atomic<bool> g_take_faded{true}, g_give_cut{true};
 
 // Seconds spent per stage (hdz_replay --bench).
 struct Profile {
@@ -225,6 +233,7 @@ class FrontEnd {
   // status
   Profile prof_;
   std::atomic<uint64_t> frames_{0}, dropped_{0}, frames_held_{0};  // atomic: the equalizer writes, the sync side reads
+  std::atomic<uint64_t> faded_{0}, cut_{0};                       // Status::faded, cut
   std::atomic<double> evm_acc_{-1};               // < 0: none yet
   std::atomic<float> signal_[2] = {};             // per antenna: the channel's mean power, running (<= 0: none yet)
   std::atomic<const Mode *> shown_mode_;  // vtx_mode_'s, for status()

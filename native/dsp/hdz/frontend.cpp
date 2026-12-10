@@ -836,8 +836,11 @@ FrontEnd::Rows FrontEnd::frame_symbol(uint64_t s, int ph, const Equalized &e) {
   // are taken from (PictureStart: for a mode whose header was not measured, noise can take its last symbols for
   // picture).
   const bool inside = picture_.begun() && s + 2 < frame_start_ + m.frame;
-  if ((picture || (inside && kinds_.faded_picture(s, e.inner))) && s >= frame_start_ + picture_.from())
+  const bool faded = !picture && inside && kinds_.faded_picture(s, e.inner);
+  if ((picture || (faded && g_take_faded)) && s >= frame_start_ + picture_.from()) {
     take_cells(ph, e.scale);
+    if (faded) faded_++;
+  }
   // The frame is whole when its stream is, normally in the next frame's symbol TAIL_END (in a long frame's next
   // frame one later). One whose cells a fade cut short goes when that later one is past (after a frame that is not
   // long it is the next header's, which carries no cells), the rest of its stream zero.
@@ -859,6 +862,14 @@ FrontEnd::Rows FrontEnd::frame_symbol(uint64_t s, int ph, const Equalized &e) {
   if ((frame_sched_ && 2 * frame_bad_ > frame_syms_) || 2 * frame_noise_ > frame_syms_) {
     dropped_++;
     return {};
+  }
+  // cut short (the rest of its stream zero): given, or (KP_HDZ_CUT=0) dropped, as kepyur drops it
+  if (n_cells_ < m.stream()) {
+    cut_++;
+    if (!g_give_cut) {
+      dropped_++;
+      return {};
+    }
   }
   frames_++;
   return {row_out_, m.rows};
@@ -887,7 +898,7 @@ void FrontEnd::take_cells(int ph, const float *scale) {
 Status FrontEnd::status() const {
   const double evm = evm_acc_;
   Status st{locked_, offset_hz_ + cfo_ + sp_, drift_ / T * 1e6, evm >= 0 ? 10 * std::log10(evm) : 0.0,
-            frames_, dropped_, frames_held_, {}, ants_, shown_mode_};
+            frames_, dropped_, frames_held_, {}, ants_, shown_mode_, faded_, cut_};
   for (int x = 0; x < ants_; x++) {
     const float sg = signal_[x], n = noise_[x];
     st.ant_snr_db[x] = locked_ && sg > 0 && n > 0 ? 10 * std::log10(sg / n) : 0.0f;
